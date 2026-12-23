@@ -66,6 +66,7 @@ import (
 	"github.com/ava-labs/libevm/libevm/stateconf"
 	"github.com/ava-labs/libevm/log"
 	"github.com/ava-labs/libevm/metrics"
+	"github.com/ava-labs/libevm/trie"
 	"github.com/ava-labs/libevm/triedb"
 
 	// Force libevm metrics of the same name to be registered first.
@@ -154,6 +155,10 @@ var (
 	// approved and the parent's content still holds.
 	errRedactedParentNotApproved = errors.New("redacted parent not approved")
 	errRedactedParentContent     = errors.New("redacted parent failed content check")
+
+	// errRedactedBodyMismatch means the header of a redacted block doesn't
+	// describe its body, so an approval of that header says nothing about it.
+	errRedactedBodyMismatch = errors.New("redacted block: the body does not match the tx root in the header")
 )
 
 const (
@@ -1100,10 +1105,18 @@ func (bc *BlockChain) writeHeadBlock(block *types.Block) {
 // which finds the store tx the committee approved. The bool is false when the
 // positions can't be known, and callers then tolerate the whole block.
 //
+// First of all it recomputes the tx root from the body. The policy compares
+// the approved root with the one in the header, and that is worth something
+// only if the header describes the body that is really stored.
+//
 // The content check uses the HEAD state, not the (maybe pruned) historical
 // one: the digest and the public key never change, so head has the same
 // values. This way it also works on pruned nodes.
 func (bc *BlockChain) redactedPositions(identity common.Hash, block *types.Block) (map[uint64]bool, bool, error) {
+	if root := types.DeriveSha(block.Transactions(), trie.NewStackTrie(nil)); root != block.TxHash() {
+		return nil, false, fmt.Errorf("%w: body gives %s, header has %s", errRedactedBodyMismatch, root, block.TxHash())
+	}
+
 	var statedb *state.StateDB
 	if bc.redactionContentVerifier != nil {
 		var err error
